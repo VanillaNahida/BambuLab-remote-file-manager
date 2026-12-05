@@ -1,0 +1,33 @@
+[project]
+name = "bambu-a1-file-manager"
+version = "1.0.0"
+description = "拓竹文件管理器：拓竹 A1 / A1 mini 打印机局域网文件管理工具"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "PyQt6>=6.6.0",
+    "PyQt6-Fluent-Widgets>=1.7.0",
+    "paho-mqtt>=2.1.0",
+    "cryptography>=42.0.0",
+]
+
+# 仅作为应用运行，不作为可安装的包发布
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22.3",
+    "ruff>=0.6",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP"]
+
+[tool.ruff.format]
+quote-style = "single"
