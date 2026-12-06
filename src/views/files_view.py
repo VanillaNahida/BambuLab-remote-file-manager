@@ -162,7 +162,7 @@ class FilesView(QWidget):
         outer.addLayout(row)
 
         self.hintLabel = CaptionLabel(
-            '访问码在打印机「设置 → 局域网」中查看；把 .gcode.3mf 上传到 /cache 后即可在打印机上直接打印',
+            '访问码请在打印机「设置 → 局域网访问」中查看；把 .gcode、.3mf 上传到打印机后即可在打印机上直接打印',
             card,
         )
         self.hintLabel.setTextColor(*TEXT_SECONDARY)
