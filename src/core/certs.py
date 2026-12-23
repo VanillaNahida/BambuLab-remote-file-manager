@@ -50,17 +50,15 @@ def certificate_from_socket(sock: ssl.SSLSocket) -> CertificateInfo:
         return CertificateInfo()
 
 
-def probe_serial(host: str, port: int = 990, timeout: float = 6.0) -> CertificateInfo:
+def probe_serial(
+    host: str, port: int = 990, timeout: float = 6.0, *, connect_timeout: float | None = None
+) -> CertificateInfo:
     """不登录、只做一次 TLS 握手，读取打印机证书里的序列号。"""
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    raw = socket.create_connection((host, port), timeout=timeout)
-    try:
+    deadline = timeout if connect_timeout is None else connect_timeout
+    with socket.create_connection((host, port), timeout=deadline) as raw:
+        raw.settimeout(timeout)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
         with ctx.wrap_socket(raw, server_hostname=host) as tls:
             return certificate_from_socket(tls)
-    finally:
-        try:
-            raw.close()
-        except OSError:
-            pass

@@ -197,6 +197,7 @@ class FilesView(QWidget):
         return middle
 
     def _connect_signals(self) -> None:
+        self.monitor.retryFailed.connect(self._on_monitor_failed)
         self.session.connected.connect(self._on_connected)
         self.session.connectFailed.connect(self._on_connect_failed)
         self.session.disconnected.connect(self._on_disconnected)
@@ -311,7 +312,7 @@ class FilesView(QWidget):
         self.btn_connect.setEnabled(True)
         self.btn_connect.setText('断开')
         self.pill.set_status('已连接', 'ok')
-        self.pill.setToolTip(f'{info.get("host")}:{info.get("port")}\n序列号：{self._serial or "未知"}')
+        self.pill.setToolTip(f'{info.get("host")}:{info.get("port")}')
         self.remote.set_connected(True)
         self._set_actions_enabled(True)
 
@@ -322,12 +323,10 @@ class FilesView(QWidget):
 
         self.session.list_dir('/')
         content = f'{info.get("host")}:{info.get("port")}'
-        if self._serial:
-            content += f' · 序列号 {self._serial}'
         self._toast('success', '连接成功', content)
 
     def _discover_printers(self) -> None:
-        dialog = DiscoveryDialog(self.window())
+        dialog = DiscoveryDialog(self.window(), preferred_host=self.hostEdit.text().strip())
         if not dialog.exec():
             return
         printer = dialog.selected_printer()
@@ -338,10 +337,12 @@ class FilesView(QWidget):
         if printer.get('serial'):
             cfg.set(cfg.serial, printer['serial'])
             save_config()
-        name = printer.get('label') or host
-        self.hintLabel.setText(f'已发现 {name}（{host}），填写访问码后点击「连接」')
+        self.hintLabel.setText(f'已发现打印机（{host}），填写访问码后点击「连接」')
         self.codeEdit.setFocus()
-        self._toast('success', '已填入打印机地址', f'{name} · {host}')
+        self._toast('success', '已填入打印机地址', host)
+
+    def _on_monitor_failed(self, message: str) -> None:
+        self._toast('warning', 'MQTT 连接失败', message, duration=6000)
 
     def _on_connect_failed(self, message: str) -> None:
         self._connected = False

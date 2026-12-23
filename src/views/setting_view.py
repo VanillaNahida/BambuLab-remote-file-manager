@@ -23,6 +23,14 @@ from src.app.config import cfg, save_config
 from src.app.theme import apply_theme
 
 
+class ThemeSettingCard(ComboBoxSettingCard):
+    def _onCurrentIndexChanged(self, index: int) -> None:
+        # setTheme 先更新实际配色，再刷新样式。标题栏同步下拉框时无需再次应用。
+        mode = self.comboBox.itemData(index)
+        if isinstance(mode, Theme) and mode != cfg.get(cfg.themeMode):
+            apply_theme(mode)
+
+
 class SettingView(QWidget):
     def __init__(self, on_mqtt_toggle=None, on_view_mode_changed=None, parent: QWidget | None = None):
         super().__init__(parent)
@@ -47,7 +55,7 @@ class SettingView(QWidget):
 
         # 外观
         appearance = SettingCardGroup('外观', container)
-        self.themeCard = ComboBoxSettingCard(
+        self.themeCard = ThemeSettingCard(
             cfg.themeMode,
             FIF.PALETTE,
             '主题',
@@ -145,17 +153,12 @@ class SettingView(QWidget):
         scroll.enableTransparentBackground()
         outer.addWidget(scroll, 1)
 
-        cfg.themeMode.valueChanged.connect(self._on_theme_changed)
         cfg.mqttEnabled.valueChanged.connect(self._on_mqtt_changed)
         cfg.paneMode.valueChanged.connect(self._on_pane_mode_changed)
         cfg.autoConnect.valueChanged.connect(self._on_auto_connect_changed)
         cfg.rememberCode.valueChanged.connect(self._on_remember_changed)
 
     # ------------------------------------------------------------------ 事件
-
-    def _on_theme_changed(self, theme: Theme) -> None:
-        apply_theme(theme)
-        save_config()
 
     def _on_mqtt_changed(self, enabled: bool) -> None:
         save_config()
@@ -216,8 +219,7 @@ class SettingView(QWidget):
         cfg.set(cfg.autoConnect, False)
         cfg.set(cfg.mqttEnabled, True)
         cfg.set(cfg.autoRefreshAfterUpload, True)
-        cfg.set(cfg.themeMode, Theme.LIGHT)
-        apply_theme(Theme.LIGHT)
+        apply_theme(Theme.AUTO)
         save_config()
         self.downloadCard.setContent(cfg.get(cfg.downloadDir))
         InfoBar.success(

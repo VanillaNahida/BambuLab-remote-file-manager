@@ -141,6 +141,7 @@ class TransferPanel(SimpleCardWidget):
     def __init__(self, manager: TransferManager, parent: QWidget | None = None):
         super().__init__(parent)
         self.manager = manager
+        self._collapsed = False
         self._items: dict[int, TransferItemWidget] = {}
         self._build_ui()
 
@@ -232,9 +233,8 @@ class TransferPanel(SimpleCardWidget):
 
     def _refresh_empty(self) -> None:
         has_items = bool(self._items)
-        collapsed = self.maximumHeight() < 100
-        self.scroll.setVisible(has_items and not collapsed)
-        self.emptyLabel.setVisible(not has_items and not collapsed)
+        self.scroll.setVisible(has_items and not self._collapsed)
+        self.emptyLabel.setVisible(not has_items and not self._collapsed)
 
     def _on_queue_length(self, pending: int) -> None:
         self._refresh_count()
@@ -250,13 +250,17 @@ class TransferPanel(SimpleCardWidget):
             self.countLabel.setText('暂无任务')
 
     def _toggle_collapse(self) -> None:
-        collapsed = self.maximumHeight() > 100
-        if collapsed:
-            self.setMaximumHeight(52)
+        self._collapsed = not self._collapsed
+        self._refresh_empty()
+        padding = 2 if self._collapsed else 8
+        self.layout().setContentsMargins(12, padding, 12, padding)
+        if self._collapsed:
+            self.setFixedHeight(self.layout().sizeHint().height())
         else:
             self.setMaximumHeight(236)
-        self._refresh_empty()
-        self.btn_toggle.setIcon(FIF.CHEVRON_RIGHT_MED if collapsed else FIF.CHEVRON_DOWN_MED)
+            self.setMinimumHeight(132)
+        self.btn_toggle.setIcon(FIF.CHEVRON_RIGHT_MED if self._collapsed else FIF.CHEVRON_DOWN_MED)
+        self.updateGeometry()
 
     def sizeHint(self) -> QSize:  # noqa: N802
-        return QSize(600, 180)
+        return QSize(600, self.layout().sizeHint().height() if self._collapsed else 180)

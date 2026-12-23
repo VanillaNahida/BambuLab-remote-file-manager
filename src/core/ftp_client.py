@@ -6,15 +6,22 @@
 
 from __future__ import annotations
 
+import errno
 import ftplib
+import logging
 import os
 import posixpath
 import re
 import ssl
+import threading
 import time
 from dataclasses import dataclass
+from functools import wraps
 
 from src.core.certs import CertificateInfo, certificate_from_socket
+
+RETRY_DELAYS = (2, 5, 10)
+logger = logging.getLogger('ftp.client')
 
 DEFAULT_PORT = 990
 FTP_USER = 'bblp'
@@ -27,6 +34,65 @@ _CERT_ACCEPT = ssl.CERT_NONE
 
 class BambuFtpError(Exception):
     """可直接展示给用户的 FTP 错误。"""
+
+
+class RetryExhausted(BambuFtpError):
+    """重连次数已用完。"""
+
+
+def is_disconnect(exc: Exception) -> bool:
+    while isinstance(exc, BambuFtpError) and exc.__cause__:
+        exc = exc.__cause__
+    if isinstance(exc, (ConnectionError, EOFError, TimeoutError, ssl.SSLError)):
+        return True
+    if isinstance(exc, ftplib.error_temp):
+        return str(exc).startswith(('421', '425', '426'))
+    return isinstance(exc, OSError) and exc.errno in {
+        errno.ENETDOWN,
+        errno.ENETUNREACH,
+        errno.EHOSTUNREACH,
+        errno.ENOTCONN,
+        10050,
+        10051,
+        10053,
+        10054,
+        10057,
+        10060,
+        10061,
+        10065,
+    }
+
+
+def retry_connection(operation):
+    """仅用于可以从头执行的操作。每次重连和重做共用一次机会。"""
+
+    @wraps(operation)
+    def run(self, *args, **kwargs):
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            if self.cancel.is_set():
+                raise TransferCancelled
+            try:
+                return operation(self, *args, **kwargs)
+            except Exception as exc:
+                if not is_disconnect(exc):
+                    raise
+                self.close()
+                reason = str(exc) or '打印机关闭了连接'
+                if attempt == len(RETRY_DELAYS):
+                    raise RetryExhausted(f'已重试 {attempt} 次仍失败，请检查打印机和网络。{reason}') from exc
+                delay = RETRY_DELAYS[attempt]
+                logger.warning(
+                    'FTPS %s 失败，%s 秒后重试 %s/%s：%s',
+                    operation.__name__,
+                    delay,
+                    attempt + 1,
+                    len(RETRY_DELAYS),
+                    reason,
+                )
+                if self.cancel.wait(delay):
+                    raise TransferCancelled from None
+
+    return run
 
 
 class TransferCancelled(Exception):
@@ -168,6 +234,7 @@ class BambuFtpClient:
     """一次连接、串行使用；一个实例只在一个线程里操作。"""
 
     def __init__(self, host: str, access_code: str, port: int = DEFAULT_PORT, timeout: float = 20.0):
+        self.cancel = threading.Event()
         self.host = host.strip()
         self.access_code = access_code.strip()
         self.port = int(port)
@@ -178,7 +245,19 @@ class BambuFtpClient:
 
     # ------------------------------------------------------------------ 连接
 
+    @retry_connection
     def connect(self) -> None:
+        self._connect_once()
+
+    @retry_connection
+    def check_connection(self) -> None:
+        try:
+            self._ensure().voidcmd('NOOP')
+        except ftplib.error_perm as exc:
+            if not str(exc).startswith(('500', '502', '504')):
+                raise BambuFtpError(self._explain(exc)) from exc
+
+    def _connect_once(self) -> None:
         self.close()
 
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -207,6 +286,9 @@ class BambuFtpClient:
         except (ConnectionRefusedError, OSError) as exc:
             self._safe_close(ftp)
             raise BambuFtpError(f'无法连接 {self.host}:{self.port}（{exc}）。请确认打印机已开启「局域网模式」') from exc
+        except (EOFError, ftplib.Error):
+            self._safe_close(ftp)
+            raise
 
         self._ftp = ftp
         peer = ftp.sock
@@ -235,7 +317,7 @@ class BambuFtpClient:
 
     def _ensure(self) -> ftplib.FTP_TLS:
         if self._ftp is None:
-            self.connect()
+            self._connect_once()
         assert self._ftp is not None
         return self._ftp
 
@@ -249,6 +331,7 @@ class BambuFtpClient:
 
     # ------------------------------------------------------------------ 目录
 
+    @retry_connection
     def list_dir(self, path: str) -> list[RemoteEntry]:
         """列目录，优先 MLSD，失败回退 LIST 文本解析。"""
         path = normalize_remote(path)
@@ -314,6 +397,7 @@ class BambuFtpClient:
             )
         return entries
 
+    @retry_connection
     def mkdir(self, path: str) -> None:
         ftp = self._ensure()
         try:
@@ -376,6 +460,7 @@ class BambuFtpClient:
 
     # ------------------------------------------------------------------ 传输
 
+    @retry_connection
     def upload_file(self, local_path: str, remote_path: str, on_progress=None) -> int:
         """上传单个文件，返回字节数。"""
         ftp = self._ensure()
@@ -396,11 +481,12 @@ class BambuFtpClient:
             raise BambuFtpError(self._explain(exc)) from exc
         return total
 
+    @retry_connection
     def download_file(self, remote_path: str, local_path: str, on_progress=None, total_hint: int | None = None) -> int:
         """下载单个文件到本地路径，返回字节数。"""
         ftp = self._ensure()
         remote_path = normalize_remote(remote_path)
-        total = total_hint if total_hint is not None else (self.size_of(remote_path) or 0)
+        total = total_hint if total_hint is not None else (self._size_once(remote_path) or 0)
         received = 0
         os.makedirs(os.path.dirname(os.path.abspath(local_path)) or '.', exist_ok=True)
 
@@ -424,11 +510,17 @@ class BambuFtpClient:
             raise
         return received
 
+    @retry_connection
     def size_of(self, path: str) -> int | None:
+        return self._size_once(path)
+
+    def _size_once(self, path: str) -> int | None:
         ftp = self._ensure()
         try:
             return ftp.size(normalize_remote(path))
-        except (ftplib.Error, OSError):
+        except (ftplib.Error, OSError) as exc:
+            if is_disconnect(exc):
+                raise
             return None
 
     def walk_remote(self, path: str, limit: int = 50000) -> list[RemoteEntry]:

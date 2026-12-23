@@ -6,8 +6,16 @@ import os
 
 from PyQt6.QtCore import QRectF, QSize, Qt
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter
-from PyQt6.QtWidgets import QLabel, QSizePolicy, QVBoxLayout, QWidget
-from qfluentwidgets import CaptionLabel, LineEdit, MessageBoxBase, SubtitleLabel, isDarkTheme
+from PyQt6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
+from qfluentwidgets import (
+    BodyLabel,
+    CaptionLabel,
+    LineEdit,
+    MessageBoxBase,
+    SubtitleLabel,
+    TransparentToolButton,
+    isDarkTheme,
+)
 from qfluentwidgets import FluentIcon as FIF
 
 from src.app.theme import TEXT_SECONDARY
@@ -21,11 +29,29 @@ _TONE_COLORS = {
 }
 
 
-class ElidedLabel(QLabel):
+class SerialEye(TransparentToolButton):
+    """选中时显示原始序列号。"""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(26, 26)
+        self.setIconSize(QSize(16, 16))
+        self.toggled.connect(self._update_icon)
+        self._update_icon(False)
+
+    def _update_icon(self, visible: bool) -> None:
+        self.setIcon(FIF.HIDE if visible else FIF.VIEW)
+        action = '隐藏序列号' if visible else '显示序列号'
+        self.setToolTip(action)
+        self.setAccessibleName(action)
+
+
+class ElidedLabel(BodyLabel):
     """宽度不够时中间省略的标签，完整文本放在 tooltip 里。"""
 
     def __init__(self, text: str = '', parent: QWidget | None = None):
-        super().__init__(parent)
+        super().__init__(parent=parent)
         self._full_text = text
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setToolTip(text)
@@ -166,9 +192,9 @@ _FILE_ICONS = {
 
 def file_icon(name: str, is_dir: bool = False):
     if is_dir:
-        return FIF.FOLDER.icon()
+        return FIF.FOLDER.qicon()
     _, ext = os.path.splitext(name.lower())
-    return _FILE_ICONS.get(ext, FIF.DOCUMENT).icon()
+    return _FILE_ICONS.get(ext, FIF.DOCUMENT).qicon()
 
 
 def install_tooltip(widget: QWidget, text: str) -> None:
@@ -195,7 +221,7 @@ class Placeholder(QWidget):
         self.iconWidget.setFixedSize(42, 42)
         layout.addWidget(self.iconWidget, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self.titleLabel = QLabel(title, self)
+        self.titleLabel = BodyLabel(title, self)
         self.titleLabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.titleLabel)
 

@@ -12,14 +12,15 @@ from qfluentwidgets import (
     NavigationItemPosition,
     SystemThemeListener,
     Theme,
+    isDarkTheme,
     qconfig,
     setTheme,
-    toggleTheme,
 )
 
 from src import __app_name__
 from src.app.config import cfg
 from src.app.icon import app_icon
+from src.app.theme import apply_theme
 from src.core.ftp_session import FtpSession
 from src.core.printer import PrinterMonitor
 from src.core.transfer import TransferManager
@@ -88,7 +89,7 @@ class MainWindow(FluentWindow):
     def _init_title_bar(self) -> None:
         self.theme_button = FluentTitleBarButton(FIF.BRIGHTNESS, self.titleBar)
         self.theme_button.setFixedSize(46, 32)
-        self.theme_button.setToolTip('切换深浅色主题')
+        self._update_theme_tooltip()
         self.theme_button.clicked.connect(self._on_theme_button_clicked)
         self.titleBar.buttonLayout.insertWidget(0, self.theme_button)
 
@@ -104,24 +105,17 @@ class MainWindow(FluentWindow):
         self.status_view.set_printer_info(address, info.get('serial') or '')
 
     def _on_theme_button_clicked(self) -> None:
-        toggleTheme(save=False, lazy=True)
-        self._sync_theme_config()
-        is_dark = cfg.get(cfg.themeMode) is Theme.DARK
-        self.theme_button.setToolTip('切换为浅色主题' if is_dark else '切换为深色主题')
-
-    def _sync_theme_config(self) -> None:
-        from qfluentwidgets import isDarkTheme
-
-        from src.app.config import save_config
-
-        cfg.set(cfg.themeMode, Theme.DARK if isDarkTheme() else Theme.LIGHT)
-        save_config()
+        apply_theme(Theme.LIGHT if isDarkTheme() else Theme.DARK)
 
     def _on_system_theme_changed(self) -> None:
         if cfg.get(cfg.themeMode) is Theme.AUTO:
             setTheme(Theme.AUTO, lazy=True)
 
+    def _update_theme_tooltip(self) -> None:
+        self.theme_button.setToolTip('切换为浅色主题' if isDarkTheme() else '切换为深色主题')
+
     def _refresh_custom_widgets(self) -> None:
+        self._update_theme_tooltip()
         for pill in self.findChildren(StatusPill):
             pill.update()
 

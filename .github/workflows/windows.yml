@@ -1,0 +1,92 @@
+name: Windows
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Install locked dependencies
+        run: |
+          python -m pip install uv==0.9.22
+          uv sync --locked --python 3.11
+      - name: Check version
+        shell: python
+        run: |
+          import os, runpy, tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path("pyproject.toml").read_text("utf-8"))["project"]["version"]
+          if runpy.run_path("src/__init__.py")["__version__"] != version:
+              raise SystemExit("src/__init__.py and pyproject.toml versions differ")
+          if os.environ["GITHUB_REF_TYPE"] == "tag" and os.environ["GITHUB_REF_NAME"] != f"v{version}":
+              raise SystemExit(f"Expected tag v{version}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              print(f"APP_VERSION={version}", file=env)
+      - name: Lint
+        run: uv run --locked ruff check src tests
+      - name: Test
+        run: uv run --locked python -m unittest discover -s tests -v
+      - name: Build standalone EXE
+        run: uv run --locked python packaging/build.py
+      - name: Verify Windows version and prepare downloads
+        shell: pwsh
+        run: |
+          $exe = Get-Item -LiteralPath 'dist/拓竹文件管理器.exe'
+          $expected = "$env:APP_VERSION.0"
+          if ($exe.VersionInfo.FileVersion -ne $expected -or $exe.VersionInfo.ProductVersion -ne $expected) {
+            throw "Expected Windows version $expected in packaging/version_info.txt"
+          }
+          $name = "BambuLab-File-Manager-v$env:APP_VERSION-windows-x64.exe"
+          New-Item -ItemType Directory -Path release | Out-Null
+          Copy-Item -LiteralPath $exe.FullName -Destination "release/$name"
+          $hash = (Get-FileHash "release/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content release/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-x64
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-x64
+          path: release
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: release
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" ./*.exe SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "拓竹文件管理器 $GITHUB_REF_NAME"

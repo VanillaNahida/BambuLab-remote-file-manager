@@ -73,6 +73,7 @@ def _merge(target: dict, source: dict) -> dict:
 class PrinterMonitor(QObject):
     """维护一条 MQTT 连接，把状态整理成界面友好的字典。"""
 
+    retryFailed = pyqtSignal(str)
     stateChanged = pyqtSignal(dict)
     statusChanged = pyqtSignal(str, str)  # status: connecting / online / offline / unavailable
 
@@ -83,6 +84,7 @@ class PrinterMonitor(QObject):
         self._serial = ''
         self._host = ''
         self._last_emit = 0.0
+        self._failures = 0
         self._last_state: dict = {}
 
     # ------------------------------------------------------------------ 生命周期
@@ -117,6 +119,7 @@ class PrinterMonitor(QObject):
         client.on_connect_fail = self._on_connect_fail
         client.reconnect_delay_set(min_delay=2, max_delay=30)
 
+        self._failures = 0
         self._client = client
         try:
             client.connect_async(host, MQTT_PORT, keepalive=30)
@@ -152,23 +155,37 @@ class PrinterMonitor(QObject):
     # ------------------------------------------------------------------ 回调
 
     def _on_connect(self, client, userdata, flags, reason_code, properties=None) -> None:
+        if client is not self._client:
+            return
         if reason_code != 0:
+            self._record_failure()
             logger.warning('MQTT 连接被拒绝：%s', reason_code)
             self.statusChanged.emit('offline', '状态通道连接被拒绝（检查局域网模式 / 访问码）')
             return
+        self._failures = 0
         logger.info('MQTT 已连接，订阅 device/%s/report', self._serial)
         client.subscribe(f'device/{self._serial}/report', qos=0)
         self.refresh()
         self.statusChanged.emit('online', '状态实时更新中')
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None) -> None:
-        if self._client is None:
+        if client is not self._client:
             return
         logger.info('MQTT 断开：%s', reason_code)
+        if self._failures == 0:
+            self._failures = 1
         self.statusChanged.emit('offline', '状态通道已断开，正在重连…')
 
     def _on_connect_fail(self, client, userdata) -> None:
-        self.statusChanged.emit('offline', '无法连接状态通道（8883 端口未开放？）')
+        if client is not self._client:
+            return
+        self._record_failure()
+        self.statusChanged.emit('offline', '无法连接状态通道，正在重连…')
+
+    def _record_failure(self) -> None:
+        self._failures += 1
+        if self._failures == 4:
+            self.retryFailed.emit('状态通道重试 3 次仍未连接，将继续在后台重连。')
 
     def _on_message(self, client, userdata, message) -> None:
         try:

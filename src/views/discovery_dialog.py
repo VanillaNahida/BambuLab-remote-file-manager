@@ -23,12 +23,13 @@ logger = get_logger('ui.discovery')
 
 
 class DiscoveryDialog(MessageBoxBase):
-    """三个通道同时搜索，选中后把 IP / 序列号填回连接栏。"""
+    """实时显示已识别的打印机。"""
 
-    HEADERS = ['名称', '型号', '地址', '序列号']
+    HEADERS = ['打印机地址', '序列号']
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(self, parent: QWidget | None = None, preferred_host: str = ''):
         super().__init__(parent)
+        self._preferred_host = preferred_host
         self._printers: dict[str, dict] = {}
         self._thread: DiscoveryThread | None = None
         self._build_ui()
@@ -40,7 +41,7 @@ class DiscoveryDialog(MessageBoxBase):
         self.titleLabel = SubtitleLabel('发现局域网打印机', self)
         self.viewLayout.addWidget(self.titleLabel)
 
-        hint = CaptionLabel('同时使用 SSDP 组播、2021 端口广播与单播补扫；都没有回应时自动扫描 990 端口', self)
+        hint = CaptionLabel('通过局域网 FTPS 端口（990）查找打印机。发现后可直接双击使用。', self)
         hint.setTextColor(*TEXT_SECONDARY)
         hint.setWordWrap(True)
         self.viewLayout.addWidget(hint)
@@ -64,12 +65,7 @@ class DiscoveryDialog(MessageBoxBase):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column in range(1, len(self.HEADERS)):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(1, 96)
-        self.table.setColumnWidth(2, 118)
-        self.table.setColumnWidth(3, 172)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         apply_table_header_style(header)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.table.doubleClicked.connect(self._on_double_clicked)
@@ -93,7 +89,7 @@ class DiscoveryDialog(MessageBoxBase):
         self.statusLabel.setText('正在搜索…')
         self.btn_rescan.setEnabled(False)
 
-        thread = DiscoveryThread(timeout=3.0, deep_scan=True, parent=self)
+        thread = DiscoveryThread(preferred_host=self._preferred_host, parent=self)
         thread.found.connect(self._on_found)
         thread.progress.connect(self.statusLabel.setText)
         thread.completed.connect(self._on_completed)
@@ -105,12 +101,7 @@ class DiscoveryDialog(MessageBoxBase):
         host = data.get('host') or ''
         if not host:
             return
-        existing = self._printers.get(host, {})
-        merged = dict(existing)
-        for key, value in data.items():
-            if value:
-                merged[key] = value
-        self._printers[host] = merged
+        self._printers[host] = data
         self._refresh_table()
         self.statusLabel.setText(f'已发现 {len(self._printers)} 台，继续搜索…')
 
@@ -127,18 +118,13 @@ class DiscoveryDialog(MessageBoxBase):
     def _refresh_table(self) -> None:
         current_host = ''
         row = self.table.currentRow()
-        if row >= 0 and self.table.item(row, 2) is not None:
-            current_host = self.table.item(row, 2).text()
+        if row >= 0 and self.table.item(row, 0) is not None:
+            current_host = self.table.item(row, 0).text()
 
         rows = list(self._printers.values())
         self.table.setRowCount(len(rows))
         for index, data in enumerate(rows):
-            values = [
-                data.get('label') or data.get('name') or '拓竹打印机',
-                data.get('model') or '—',
-                data.get('host') or '—',
-                data.get('serial') or '—',
-            ]
+            values = [data['host'], data['serial']]
             for column, text in enumerate(values):
                 item = QTableWidgetItem(text)
                 item.setData(Qt.ItemDataRole.UserRole, data.get('host'))
@@ -157,9 +143,9 @@ class DiscoveryDialog(MessageBoxBase):
 
     def selected_printer(self) -> dict | None:
         row = self.table.currentRow()
-        if row < 0 or self.table.item(row, 2) is None:
+        if row < 0 or self.table.item(row, 0) is None:
             return None
-        host = self.table.item(row, 2).text()
+        host = self.table.item(row, 0).text()
         return self._printers.get(host)
 
     def validate(self) -> bool:

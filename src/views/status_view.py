@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QFont
+import re
+
+from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QStackedWidget, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
@@ -14,6 +16,8 @@ from qfluentwidgets import (
     SimpleCardWidget,
     StrongBodyLabel,
     SubtitleLabel,
+    isDarkTheme,
+    qconfig,
 )
 from qfluentwidgets import (
     FluentIcon as FIF,
@@ -21,7 +25,7 @@ from qfluentwidgets import (
 
 from src.app.theme import TEXT_SECONDARY
 from src.core.printer import PrinterMonitor
-from src.widgets.common import ElidedLabel, StatusPill
+from src.widgets.common import ElidedLabel, SerialEye, StatusPill
 
 _STATE_TONES = {
     'IDLE': 'idle',
@@ -59,7 +63,7 @@ class MetricTile(SimpleCardWidget):
         self.titleLabel.setTextColor(*TEXT_SECONDARY)
         layout.addWidget(self.titleLabel)
 
-        self.valueLabel = QLabel('—', self)
+        self.valueLabel = BodyLabel('—', self)
         font = QFont(self.font())
         font.setPixelSize(26)
         font.setBold(True)
@@ -85,6 +89,48 @@ class MetricTile(SimpleCardWidget):
         self.subLabel.setText(sub)
         if self.bar is not None and percent is not None:
             self.bar.setValue(max(0, min(self._bar_max, percent)))
+
+
+class WifiSignalIcon(QWidget):
+    """用圆点和三道圆弧表示四档信号强度。"""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setFixedSize(20, 20)
+        self.set_signal('')
+        qconfig.themeChanged.connect(self.update_theme)
+
+    def set_signal(self, value: str) -> None:
+        match = re.fullmatch(r'\s*([-−]?\d+(?:\.\d+)?)\s*(?:dBm)?\s*', value, re.I)
+        dbm = float(match[1].replace('−', '-')) if match else 0
+        self.level = 1 + sum(dbm >= limit for limit in (-75, -65, -55)) if dbm < 0 else 0
+        description = ('暂无数据', '弱', '一般', '良好', '强')[self.level]
+        self.setToolTip(f'Wi-Fi 信号 · {description}')
+        self.setAccessibleName(self.toolTip())
+        self.update()
+
+    def update_theme(self) -> None:
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        dark = isDarkTheme()
+        muted = QColor('#66696D' if dark else '#CDD1D6')
+        colors = (
+            ('', '#FF8585', '#FFC45C', '#52D6A0', '#52D6A0')
+            if dark
+            else ('', '#C42B1C', '#A65C00', '#00834A', '#00834A')
+        )
+        active = QColor(colors[self.level]) if self.level else muted
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(active)
+        painter.drawEllipse(QRectF(8.5, 14, 3, 3))
+        for index, radius in enumerate((4, 7.5, 11), start=1):
+            pen = QPen(active if self.level > index else muted, 1.9)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.drawArc(QRectF(10 - radius, 15.5 - radius, 2 * radius, 2 * radius), 42 * 16, 96 * 16)
 
 
 class StatusView(QWidget):
@@ -228,9 +274,13 @@ class StatusView(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(6)
-        self.serialValue = self._add_grid_row(grid, 0, '序列号')
+        self._serial = ''
+        self.eye = SerialEye(device_card)
+        self.serialValue = self._add_grid_row(grid, 0, '序列号', self.eye)
+        self.eye.toggled.connect(self._show_serial)
         self.addressValue = self._add_grid_row(grid, 1, '打印机地址')
-        self.wifiValue = self._add_grid_row(grid, 2, 'WiFi 信号')
+        self.wifiIcon = WifiSignalIcon(device_card)
+        self.wifiValue = self._add_grid_row(grid, 2, 'WiFi 信号', prefix=self.wifiIcon)
         self.channelValue = self._add_grid_row(grid, 3, '状态通道')
         device_layout.addLayout(grid)
         layout.addWidget(device_card)
@@ -253,13 +303,29 @@ class StatusView(QWidget):
         layout.addWidget(value)
         return value
 
-    def _add_grid_row(self, grid: QGridLayout, row: int, title: str) -> ElidedLabel:
+    def _add_grid_row(self, grid: QGridLayout, row: int, title: str, eye=None, prefix=None) -> ElidedLabel:
         caption = CaptionLabel(title, self)
         caption.setTextColor(*TEXT_SECONDARY)
         caption.setFixedWidth(76)
         value = ElidedLabel('—', self)
-        grid.addWidget(caption, row, 0)
-        grid.addWidget(value, row, 1)
+        if eye is None:
+            grid.addWidget(caption, row, 0)
+        else:
+            caption.setFixedWidth(44)
+            label_row = QHBoxLayout()
+            label_row.setSpacing(2)
+            label_row.addWidget(caption)
+            label_row.addWidget(eye)
+            label_row.addStretch()
+            grid.addLayout(label_row, row, 0)
+        if prefix is None:
+            grid.addWidget(value, row, 1)
+        else:
+            value_row = QHBoxLayout()
+            value_row.setSpacing(6)
+            value_row.addWidget(prefix)
+            value_row.addWidget(value, 1)
+            grid.addLayout(value_row, row, 1)
         grid.setColumnStretch(1, 1)
         return value
 
@@ -313,10 +379,16 @@ class StatusView(QWidget):
         else:
             self.speedTile.set_value('正常', '无错误码 / HMS')
 
-        self.wifiValue.setText(state.get('wifi') or '—')
+        self._set_wifi(str(state.get('wifi') or ''))
+
+    def _set_wifi(self, value: str) -> None:
+        self.wifiValue.setText(value or '—')
+        self.wifiIcon.set_signal(value)
 
     def update_channel_status(self, status: str, message: str) -> None:
         self.channelValue.setText(message)
+        if status in ('offline', 'unavailable', 'connecting'):
+            self._set_wifi('')
         if status == 'unavailable':
             self._show_unavailable(message)
         elif status == 'offline' and not self._has_data:
@@ -326,9 +398,15 @@ class StatusView(QWidget):
 
     def set_printer_info(self, address: str, serial: str) -> None:
         self.addressValue.setText(address or '—')
-        self.serialValue.setText(serial or '—')
+        self._serial = serial
+        self.eye.setChecked(False)
+        self._show_serial(False)
+
+    def _show_serial(self, visible: bool) -> None:
+        self.serialValue.setText((self._serial if visible else '***') if self._serial else '—')
 
     def reset(self) -> None:
+        self._set_wifi('')
         self._has_data = False
         self.stack.setCurrentIndex(0)
 

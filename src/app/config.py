@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from qfluentwidgets import ConfigItem, OptionsConfigItem, OptionsValidator, QConfig, qconfig
+from qfluentwidgets import ConfigItem, OptionsConfigItem, OptionsValidator, QConfig, Theme, qconfig
 
 from src.utils.helpers import default_download_dir
 
@@ -47,6 +47,8 @@ cfg = Config()
 def load_config() -> Config:
     """载入配置；文件损坏时静默回到默认值。"""
     config_dir().mkdir(parents=True, exist_ok=True)
+    # 先设置缺省值，已有配置中的显式选择会在加载时覆盖它。
+    cfg.set(cfg.themeMode, Theme.AUTO, save=False)
     try:
         qconfig.load(str(config_file()), cfg)
     except Exception:

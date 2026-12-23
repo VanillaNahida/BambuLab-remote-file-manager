@@ -34,6 +34,6 @@ def apply_brand_color(color: str = BRAND_COLOR) -> None:
 
 
 def apply_theme(theme: Theme | None = None) -> None:
-    """应用主题；None 表示取配置里的值。"""
+    """保存并应用用户选择；启动时省略参数，只读取现有配置。"""
     target = theme if theme is not None else cfg.get(cfg.themeMode)
-    setTheme(target, lazy=True)
+    setTheme(target, save=theme is not None, lazy=True)

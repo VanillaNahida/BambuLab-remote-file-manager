@@ -108,6 +108,8 @@ class TransferManager(QObject):
         """断开打印机后清空连接信息，并让工作线程关掉自用的 FTP 连接。"""
         with self._cfg_lock:
             self._cfg = None
+        for task_id in self.active_ids():
+            self.cancel(task_id)
         self._queue.put(self._reset)
 
     # ------------------------------------------------------------------ 入队
@@ -282,7 +284,7 @@ class TransferManager(QObject):
 
     # ------------------------------------------------------------- 客户端管理
 
-    def _client(self) -> BambuFtpClient:
+    def _client(self, task: TransferTask) -> BambuFtpClient:
         with self._cfg_lock:
             cfg = self._cfg
         if cfg is None:
@@ -294,8 +296,10 @@ class TransferManager(QObject):
         if self._ftp is None:
             host, port, access_code = cfg
             client = BambuFtpClient(host, access_code, port)
+            client.cancel = task.cancel
             client.connect()
             self._ftp = client
+        self._ftp.cancel = task.cancel
         return self._ftp
 
     def _close_client(self) -> None:
@@ -306,7 +310,7 @@ class TransferManager(QObject):
     # ------------------------------------------------------------------ 上传
 
     def _do_upload(self, task: TransferTask) -> None:
-        client = self._client()
+        client = self._client(task)
         remote_dir = normalize_remote(task.remote)
         if not task.is_dir:
             task.phase = '上传中'
@@ -347,19 +351,18 @@ class TransferManager(QObject):
         for rel in dirs:
             client.ensure_remote_dir(join_remote(base, rel.replace('\\', '/')))
 
-        callback = self._progress_cb(task)
         for local_file, rel_file, _size in files:
             if task.cancel.is_set():
                 raise TransferCancelled
             remote_file = join_remote(base, rel_file.replace('\\', '/'))
-            client.upload_file(local_file, remote_file, callback)
+            client.upload_file(local_file, remote_file, self._progress_cb(task))
             task.items_done += 1
             self._emit(task, force=True)
 
     # ------------------------------------------------------------------ 下载
 
     def _do_download(self, task: TransferTask) -> None:
-        client = self._client()
+        client = self._client(task)
         if not task.is_dir:
             task.phase = '下载中'
             task.items_total = 1
@@ -379,20 +382,19 @@ class TransferManager(QObject):
 
         base_local = task.local
         os.makedirs(base_local, exist_ok=True)
-        callback = self._progress_cb(task)
         for entry in remote_files:
             if task.cancel.is_set():
                 raise TransferCancelled
             rel = entry.path[len(normalize_remote(task.remote)) :].lstrip('/')
             local_file = os.path.join(base_local, *rel.split('/'))
-            client.download_file(entry.path, local_file, callback, entry.size)
+            client.download_file(entry.path, local_file, self._progress_cb(task), entry.size)
             task.items_done += 1
             self._emit(task, force=True)
 
     # ------------------------------------------------------------------ 删除
 
     def _do_delete(self, task: TransferTask) -> None:
-        client = self._client()
+        client = self._client(task)
         entries: list[dict] = getattr(task, '_entries', [])
         task.items_total = len(entries)
         task.phase = '删除中'
@@ -415,10 +417,12 @@ class TransferManager(QObject):
     # ------------------------------------------------------------------ 进度
 
     def _progress_cb(self, task: TransferTask):
+        base = task.done
+
         def callback(chunk: int, done: int, total: int) -> None:
             if task.cancel.is_set():
                 raise TransferCancelled
-            task.done += chunk
+            task.done = base + done
             if total:
                 task.total = max(task.total, total)
             self._emit(task, force=False)
@@ -431,7 +435,7 @@ class TransferManager(QObject):
             return
         elapsed = now - task._last_time
         if elapsed > 0.2:
-            delta = task.done - task._last_done
+            delta = max(0, task.done - task._last_done)
             instant = delta / elapsed
             task.speed = instant if task.speed <= 0 else task.speed * 0.6 + instant * 0.4
             task._last_done = task.done

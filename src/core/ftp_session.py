@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QMetaObject, QObject, Qt, QThread, pyqtSignal, pyqtSlot
+from threading import Event
 
-from src.core.ftp_client import BambuFtpClient, BambuFtpError, join_remote, normalize_remote
+from PyQt6.QtCore import QMetaObject, QObject, Qt, QThread, QTimer, pyqtSignal, pyqtSlot
+
+from src.core.ftp_client import (
+    BambuFtpClient,
+    BambuFtpError,
+    RetryExhausted,
+    TransferCancelled,
+    is_disconnect,
+    join_remote,
+    normalize_remote,
+)
 from src.utils.logger import get_logger
 
 logger = get_logger('ftp.session')
@@ -37,6 +47,10 @@ class FtpSession(QObject):
         self.host = ''
         self.port = 990
 
+        self._cancel = Event()
+        self._heartbeat = QTimer(self)
+        self._heartbeat.setInterval(30000)
+        self._heartbeat.timeout.connect(self._check_connection)
         self._thread = QThread()
         self._thread.setObjectName('bambu-ftp-browse')
         self.moveToThread(self._thread)
@@ -56,6 +70,7 @@ class FtpSession(QObject):
         self._connectRequested.emit(host.strip(), int(port), access_code.strip())
 
     def disconnect(self) -> None:
+        self._cancel.set()
         self._disconnectRequested.emit()
 
     def list_dir(self, path: str) -> None:
@@ -71,6 +86,7 @@ class FtpSession(QObject):
         self._deleteRequested.emit(list(entries))
 
     def shutdown(self) -> None:
+        self._cancel.set()
         if not self._thread.isRunning():
             return
         try:
@@ -84,6 +100,7 @@ class FtpSession(QObject):
 
     @pyqtSlot()
     def _close_client(self) -> None:
+        self._heartbeat.stop()
         if self._client is not None:
             self._client.close()
             self._client = None
@@ -94,8 +111,12 @@ class FtpSession(QObject):
         self._close_client()
         logger.info('正在连接打印机 %s:%s ...', host, port)
         client = BambuFtpClient(host, access_code, port)
+        client.cancel = self._cancel
         try:
             client.connect()
+        except TransferCancelled:
+            self.busyChanged.emit(False)
+            return
         except BambuFtpError as exc:
             logger.warning('连接失败：%s', exc)
             self.connectFailed.emit(str(exc))
@@ -108,6 +129,7 @@ class FtpSession(QObject):
             return
 
         self._client = client
+        self._heartbeat.start()
         self.host, self.port = host, port
         logger.info('已连接 %s，设备序列号 %s', host, client.serial or '未知')
         self.connected.emit({'host': host, 'port': port, 'serial': client.serial})
@@ -118,15 +140,17 @@ class FtpSession(QObject):
         if self._client is not None:
             logger.info('断开打印机连接')
         self._close_client()
+        self._cancel.clear()
         self.disconnected.emit()
 
     @pyqtSlot(str)
     def _on_list(self, path: str) -> None:
         if self._client is None:
-            self.listFailed.emit(path, '尚未连接打印机')
             return
         try:
             entries = self._client.list_dir(path)
+        except TransferCancelled:
+            return
         except BambuFtpError as exc:
             logger.warning('读取目录 %s 失败：%s', path, exc)
             self._handle_broken(exc)
@@ -147,7 +171,10 @@ class FtpSession(QObject):
         try:
             self._client.mkdir(target)
         except Exception as exc:
-            self.operationFailed.emit('mkdir', str(exc))
+            if isinstance(exc, TransferCancelled):
+                return
+            self._handle_broken(exc)
+            self.operationFailed.emit('mkdir', str(exc) or '连接中断，请刷新目录确认操作结果')
             return
         logger.info('新建目录 %s', target)
         self.operationFinished.emit('mkdir', target)
@@ -162,7 +189,10 @@ class FtpSession(QObject):
         try:
             self._client.rename(path, target)
         except Exception as exc:
-            self.operationFailed.emit('rename', str(exc))
+            if isinstance(exc, TransferCancelled):
+                return
+            self._handle_broken(exc)
+            self.operationFailed.emit('rename', str(exc) or '连接中断，请刷新目录确认操作结果')
             return
         logger.info('重命名 %s → %s', path, target)
         self.operationFinished.emit('rename', target)
@@ -178,14 +208,32 @@ class FtpSession(QObject):
                 removed += self._client.remove_path(entry['path'], bool(entry.get('is_dir')))
         except Exception as exc:
             logger.warning('删除失败：%s', exc)
-            self.operationFailed.emit('delete', str(exc))
+            if isinstance(exc, TransferCancelled):
+                return
+            self._handle_broken(exc)
+            self.operationFailed.emit('delete', str(exc) or '连接中断，请刷新目录确认操作结果')
             return
         logger.info('已删除 %s 项（含 %s 个文件）', len(entries), removed)
         self.operationFinished.emit('delete', removed)
 
-    def _handle_broken(self, exc: BambuFtpError) -> None:
-        """连接类错误时丢弃失效连接，下次操作自动重连。"""
-        text = str(exc)
-        if any(key in text for key in ('超时', '无法连接', '断开', '数据通道', 'EOF')):
+    @pyqtSlot()
+    def _check_connection(self) -> None:
+        if self._client is None:
+            return
+        try:
+            self._client.check_connection()
+        except TransferCancelled:
+            return
+        except Exception as exc:
+            logger.warning('FTPS 心跳失败：%s', exc)
             self._close_client()
             self.disconnected.emit()
+            self.connectFailed.emit(str(exc))
+
+    def _handle_broken(self, exc: Exception) -> None:
+        if isinstance(exc, RetryExhausted):
+            self._close_client()
+            self.disconnected.emit()
+        elif is_disconnect(exc) and self._client:
+            # 删除、改名的执行结果未知，丢弃旧连接，避免重复执行。
+            self._client.close()
