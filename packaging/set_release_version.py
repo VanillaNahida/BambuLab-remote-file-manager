@@ -16,21 +16,29 @@ def set_version(root: Path, tag: str) -> None:
     app = root / 'src/__init__.py'
     resource = root / 'packaging/version_info.txt'
     source = app.read_text('utf-8')
-    current = re.search(r"^__version__ = '([0-9]+\.[0-9]+\.[0-9]+)'$", source, re.MULTILINE)
-    if not current:
-        raise ValueError('Missing application version')
-    old = current[1]
-    old_parts = tuple(map(int, old.split('.'))) + (0,)
+    source, count = re.subn(
+        r"""^__version__\s*=\s*['"][0-9]+\.[0-9]+\.[0-9]+['"]$""",
+        f"__version__ = '{version}'",
+        source,
+        flags=re.MULTILINE,
+    )
+    if count != 1:
+        raise ValueError('Expected exactly one application version')
+
+    # 各字段可能来自不同的旧版本，以发布标签为准。
     info = resource.read_text('utf-8')
     for field in ('filevers', 'prodvers'):
-        if f'{field}={old_parts}' not in info:
-            raise ValueError(f'Unexpected Windows resource {field}')
-        info = info.replace(f'{field}={old_parts}', f'{field}={parts}')
+        pattern = rf'\b{field}\s*=\s*\(\s*\d+(?:\s*,\s*\d+){{3}}\s*,?\s*\)'
+        info, count = re.subn(pattern, f'{field}={parts}', info)
+        if count != 1:
+            raise ValueError(f'Expected one Windows resource {field}, found {count}')
     for field in ('FileVersion', 'ProductVersion'):
-        if f"'{field}', '{old}.0'" not in info:
-            raise ValueError(f'Unexpected Windows resource {field}')
-    resource.write_text(info.replace(f'{old}.0', f'{version}.0'), 'utf-8')
-    app.write_text(source.replace(current[0], f"__version__ = '{version}'"), 'utf-8')
+        pattern = rf"""StringStruct\(\s*['"]{field}['"]\s*,\s*['"]\d+(?:\.\d+){{3}}['"]\s*\)"""
+        info, count = re.subn(pattern, f"StringStruct('{field}', '{version}.0')", info)
+        if count != 1:
+            raise ValueError(f'Expected one Windows resource {field}, found {count}')
+    resource.write_text(info, 'utf-8')
+    app.write_text(source, 'utf-8')
 
 
 if __name__ == '__main__':
