@@ -1,6 +1,6 @@
 # 拓竹文件管理器
 
-[![Windows 构建](https://github.com/VanillaNahida/BambuLab-remote-file-manager/actions/workflows/windows.yml/badge.svg?branch=main)](https://github.com/VanillaNahida/BambuLab-remote-file-manager/actions/workflows/windows.yml)
+[![Windows 构建](https://github.com/VanillaNahida/BambuLab-remote-file-manager/actions/workflows/windows.yml/badge.svg)](https://github.com/VanillaNahida/BambuLab-remote-file-manager/actions/workflows/windows.yml)
 [![下载 Windows 版](https://img.shields.io/badge/Windows_x64-下载最新版-00AE42)](https://github.com/VanillaNahida/BambuLab-remote-file-manager/releases/latest)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB)](pyproject.toml)
 
@@ -86,23 +86,26 @@ uv run --locked python packaging/build.py
 
 ## 自动发版
 
-[Windows 工作流](.github/workflows/windows.yml) 使用仓库自带的 `GITHUB_TOKEN`，无需配置个人访问令牌。
+[Windows 工作流](https://github.com/VanillaNahida/BambuLab-remote-file-manager/actions/workflows/windows.yml) 仅在推送新版本标签或手动发版时运行。普通分支提交、合并 PR、提交信息中提及版本号都不会触发构建。
 
-| 触发方式 | 结果 |
-| --- | --- |
-| 向 `main` 推送、向 `main` 提交 PR，或在 Actions 手动运行 | 检查代码、运行测试、构建 Windows x64 单文件程序。可在运行页面下载 `windows-x64` 构建产物，保留 14 天 |
-| 推送 `vX.Y.Z` 格式的版本标签 | 通过上述检查后创建 GitHub Release，自动生成发行说明，附带 EXE 和 `SHA256SUMS.txt` |
+### 在 GitHub 网页发版
 
-发布前同步 [pyproject.toml](pyproject.toml) 的 `version`、[src/__init__.py](src/__init__.py) 的 `__version__` 和 [Windows 版本资源](packaging/version_info.txt) 的四段版本号。例如应用版本 `1.0.1` 对应 Windows 版本 `1.0.1.0`。运行 `uv lock` 更新锁文件，将修改和 `uv.lock` 一起提交。
+1. 进入 **Actions → Windows → Run workflow**，选择准备发布的分支，通常为 `main`。
+2. 在 **发布标签** 中输入新版本号，例如 `v1.0.2`，点击 **Run workflow**。
+3. 测试和打包通过后，工作流会为本次构建的提交创建标签，并在 [Releases](https://github.com/VanillaNahida/BambuLab-remote-file-manager/releases) 发布 Windows x64 EXE、`SHA256SUMS.txt` 和自动生成的发行说明。
 
-在准备发布的提交上执行以下命令，示例标签为 `v1.0.1`。
+### 从 Git 推送版本标签
+
+在准备发布的提交上执行以下命令。此方式与网页发版任选一种即可。
 
 ```powershell
-git tag -a v1.0.1 -m "拓竹文件管理器 v1.0.1"
-git push origin v1.0.1
+git tag -a v1.0.2 -m "拓竹文件管理器 v1.0.2"
+git push origin v1.0.2
 ```
 
-标签与应用版本不一致、Windows 版本不匹配或测试失败时，工作流会停止发布。
+版本格式为 `v主版本.次版本.补丁版本`，每段取值为 0 到 65535，不带多余前导零。构建时会把标签版本写入临时工作区的关于页和 Windows 版本资源，不会修改仓库中的源码或依赖锁文件。
+
+同名标签指向其他提交时会停止发布。已有的正式 Release 不会被覆盖。若构建失败，可在 Actions 中重新运行失败的工作流。
 
 ---
 
