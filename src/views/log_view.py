@@ -159,7 +159,9 @@ class LogView(QWidget):
 
     def _export(self) -> None:
         raw = '原始日志（包含序列号） (*.log)'
-        name = datetime.now().strftime('打印机日志-%Y%m%d-%H%M%S.log')
+        # Windows 的 strftime 可能使用不支持中文的区域编码。
+        timestamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+        name = f'打印机日志-{timestamp}.log'
         dialog = QFileDialog(self, '导出当前日志')
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setDefaultSuffix('log')

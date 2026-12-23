@@ -53,6 +53,8 @@ class LogTests(unittest.TestCase):
         with patch('src.views.log_view.QFileDialog') as dialog, patch('src.views.log_view.InfoBar'):
             dialog.return_value.selectedFiles.return_value = [str(out)]
             page._export()
+            filename = dialog.return_value.selectFile.call_args.args[0]
+            self.assertRegex(filename, r'^打印机日志-\d{8}-\d{6}\.log$')
             self.assertEqual(out.read_text('utf8').count('***'), 2)
             filters = dialog.return_value.setNameFilters.call_args.args[0]
             dialog.return_value.selectedNameFilter.return_value = filters[1]
